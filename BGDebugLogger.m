@@ -129,8 +129,36 @@ static NSNetService *_bonjourService;
                         }
                     }
                     body = [NSString stringWithFormat:@"total:%lu\n%@", (unsigned long)logs.count + since, [logs componentsJoinedByString:@"\n"]];
+                } else if ([request containsString:@"GET /screenshot"]) {
+                    __block NSData *imgData = nil;
+                    dispatch_sync(dispatch_get_main_queue(), ^{
+                        UIWindow *window = [UIApplication sharedApplication].keyWindow;
+                        UIGraphicsBeginImageContextWithOptions(window.bounds.size, NO, 0);
+                        [window.layer renderInContext:UIGraphicsGetCurrentContext()];
+                        UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+                        UIGraphicsEndImageContext();
+                        imgData = UIImagePNGRepresentation(image);
+                    });
+                    if (imgData) {
+                        NSString *header = [NSString stringWithFormat:
+                            @"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+                            (unsigned long)imgData.length];
+                        NSData *headerData = [header dataUsingEncoding:NSUTF8StringEncoding];
+                        send(client_fd, headerData.bytes, headerData.length, 0);
+                        send(client_fd, imgData.bytes, imgData.length, 0);
+                        close(client_fd);
+                        return;
+                    }
+                    body = @"screenshot failed";
+                } else if ([request containsString:@"GET /views"]) {
+                    __block NSString *viewTree = nil;
+                    dispatch_sync(dispatch_get_main_queue(), ^{
+                        UIWindow *window = [UIApplication sharedApplication].keyWindow;
+                        viewTree = [BGDebugLogger viewHierarchy:window depth:0];
+                    });
+                    body = viewTree ?: @"no window";
                 } else {
-                    body = @"endpoints: /logs /logs?since=N /clear";
+                    body = @"endpoints: /logs /logs?since=N&filter=X /clear /screenshot /views";
                 }
 
                 NSString *response = [NSString stringWithFormat:
@@ -142,6 +170,22 @@ static NSNetService *_bonjourService;
             });
         }
     });
+}
+
++ (NSString *)viewHierarchy:(UIView *)view depth:(int)depth {
+    NSMutableString *result = [NSMutableString string];
+    NSString *indent = [@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0];
+    NSString *hidden = view.hidden ? @" [HIDDEN]" : @"";
+    NSString *alpha = view.alpha < 1.0 ? [NSString stringWithFormat:@" alpha=%.1f", view.alpha] : @"";
+    [result appendFormat:@"%@%@ frame=(%.0f,%.0f,%.0f,%.0f)%@%@\n",
+        indent, NSStringFromClass([view class]),
+        view.frame.origin.x, view.frame.origin.y,
+        view.frame.size.width, view.frame.size.height,
+        hidden, alpha];
+    for (UIView *sub in view.subviews) {
+        [result appendString:[self viewHierarchy:sub depth:depth + 1]];
+    }
+    return result;
 }
 
 @end
